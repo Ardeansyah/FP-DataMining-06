@@ -1,496 +1,333 @@
-import streamlit as st
+from pathlib import Path
+import time
+import ast
+
 import pandas as pd
-import numpy as np
+import streamlit as st
 import plotly.express as px
 from mlxtend.preprocessing import TransactionEncoder
-from mlxtend.frequent_patterns import fpgrowth, association_rules
+from mlxtend.frequent_patterns import apriori, fpgrowth, association_rules
 
-# 1. Konfigurasi Halaman
+# ============================================================
+# KONFIGURASI APLIKASI
+# ============================================================
 st.set_page_config(
-    page_title="Analisis Pola Asosiasi FP-Growth | Fashion Retail Sales",
-    layout="wide"
+    page_title="Final Project Data Mining - Kelompok 6",
+    page_icon="📊",
+    layout="wide",
 )
 
-# Palet warna formal untuk seluruh visualisasi
-PALETTE_PRIMARY = "#1B365D"
-PALETTE_SECONDARY = "#4A777A"
-PALETTE_ACCENT = "#B85D19"
-COLOR_MAP_PAYMENT = {"Credit Card": "#1B365D", "Cash": "#7A8B99"}
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
+SCENARIO_1_FILE = DATA_DIR / "Data_Transaksi_2.csv"
+SCENARIO_2_FILE = DATA_DIR / "Fashion_Retail_Cleaned.csv"
+
+st.title("Final Project Data Mining")
+st.caption("Association Rule Mining | Skenario 1: Apriori vs FP-Growth | Skenario 2: Multidimensional FP-Growth")
 
 
-# 2. Fungsi Load, EDA Profiling, & Dual Data Preparation
-@st.cache_data
-def prepare_all_pipelines(file_source):
-    df_raw = pd.read_csv(file_source)
-
-    # Audit Struktur & Kualitas Data Mentah (Bab 3.2)
-    audit_df = pd.DataFrame({
-        "Atribut": df_raw.columns,
-        "Tipe Data": df_raw.dtypes.astype(str).values,
-        "Data Terisi (Non-Null)": df_raw.notnull().sum().values,
-        "Nilai Kosong (Missing)": df_raw.isnull().sum().values,
-        "Persentase Missing (%)": (df_raw.isnull().sum().values / len(df_raw) * 100).round(2),
-        "Jumlah Nilai Unik": df_raw.nunique().values
-    })
-
-    # Profiling Keranjang Belanja Harian (Customer Reference ID + Date Purchase)
-    daily_baskets = df_raw.groupby(["Customer Reference ID", "Date Purchase"])["Item Purchased"].count()
-    basket_dist = daily_baskets.value_counts().sort_index().reset_index()
-    basket_dist.columns = ["Jumlah Item per Keranjang", "Jumlah Keranjang"]
-    basket_dist["Persentase (%)"] = (basket_dist["Jumlah Keranjang"] / len(daily_baskets) * 100).round(2)
-
-    # Track 1: Data Preparation Jurnal Acuan (Rahmawati et al., 2025)
-    # Pengelompokan riwayat transaksi per Customer Reference ID (50 pelanggan unik)
-    baskets_ref = (
-        df_raw.groupby("Customer Reference ID")["Item Purchased"]
-        .apply(lambda items: sorted(list(set(items))))
-        .tolist()
+# ============================================================
+# FUNGSI BANTU
+# ============================================================
+@st.cache_data(show_spinner=False)
+def load_scenario_1(path: str) -> pd.DataFrame:
+    df = pd.read_csv(path)
+    required = {"Transaction_ID", "Items"}
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"Kolom Skenario 1 tidak ditemukan: {sorted(missing)}")
+    df = df.dropna(subset=["Items"]).copy()
+    df["Items_List"] = df["Items"].astype(str).apply(
+        lambda value: [item.strip().lower() for item in value.split(",") if item.strip()]
     )
-    te_ref = TransactionEncoder()
-    encoded_ref_array = te_ref.fit(baskets_ref).transform(baskets_ref)
-    df_encoded_ref = pd.DataFrame(encoded_ref_array, columns=te_ref.columns_)
-    avg_items_per_cust = float(np.mean([len(b) for b in baskets_ref]))
+    return df
 
-    # Track 2: Data Preparation Pendekatan Multi-Dimensi (Usulan)
-    # Penghapusan 650 baris missing value pada Purchase Amount (USD) -> 2.750 transaksi valid
-    df_clean = df_raw.dropna(subset=["Purchase Amount (USD)"]).copy()
 
-    # Diskretisasi kuantil ke-75 (Low: <= $155.00, High: > $155.00)
-    df_clean["Spending Category"] = pd.qcut(
-        df_clean["Purchase Amount (USD)"],
-        q=[0, 0.75, 1],
-        labels=["Low", "High"]
+@st.cache_data(show_spinner=False)
+def load_scenario_2(path: str) -> pd.DataFrame:
+    df = pd.read_csv(path)
+    required = {"Item Purchased", "Payment Method", "Spending Category"}
+    missing = required - set(df.columns)
+    if missing:
+        raise ValueError(f"Kolom Skenario 2 tidak ditemukan: {sorted(missing)}")
+    df = df.dropna(subset=list(required)).copy()
+    return df
+
+
+def encode_transactions(transactions):
+    encoder = TransactionEncoder()
+    matrix = encoder.fit(transactions).transform(transactions)
+    return pd.DataFrame(matrix, columns=encoder.columns_)
+
+
+def make_rules(itemsets: pd.DataFrame, min_confidence: float) -> pd.DataFrame:
+    if itemsets.empty or len(itemsets) < 2:
+        return pd.DataFrame()
+    try:
+        return association_rules(
+            itemsets,
+            metric="confidence",
+            min_threshold=min_confidence,
+        )
+    except (ValueError, KeyError):
+        return pd.DataFrame()
+
+
+def display_rules_table(rules: pd.DataFrame, key_prefix: str):
+    if rules.empty:
+        st.info("Tidak ada association rules yang memenuhi parameter saat ini. Turunkan support atau confidence untuk eksplorasi.")
+        return
+
+    view = rules.copy()
+    for column in ["antecedents", "consequents"]:
+        if column in view.columns:
+            view[column] = view[column].apply(lambda x: ", ".join(sorted(map(str, x))))
+    preferred = [c for c in ["antecedents", "consequents", "support", "confidence", "lift", "leverage", "conviction"] if c in view.columns]
+    view = view[preferred].sort_values(["lift", "confidence"], ascending=False)
+    st.dataframe(view, use_container_width=True, hide_index=True)
+    st.download_button(
+        "Unduh association rules (CSV)",
+        data=view.to_csv(index=False).encode("utf-8-sig"),
+        file_name=f"{key_prefix}_association_rules.csv",
+        mime="text/csv",
+        key=f"download_{key_prefix}",
     )
 
-    # Pembentukan transaksi multi-dimensi dengan prefiks atribut
-    transactions_multi = [
-        [
-            f"Product={row['Item Purchased']}",
-            f"Spending={row['Spending Category']}",
-            f"Payment={row['Payment Method']}"
-        ]
-        for _, row in df_clean.iterrows()
-    ]
-    te_multi = TransactionEncoder()
-    encoded_multi_array = te_multi.fit(transactions_multi).transform(transactions_multi)
-    df_encoded_multi = pd.DataFrame(encoded_multi_array, columns=te_multi.columns_)
 
-    return (
-        df_raw, df_clean, audit_df, basket_dist, len(daily_baskets),
-        df_encoded_ref, avg_items_per_cust, df_encoded_multi
-    )
-
-
-# 3. Fungsi Ekstraksi FP-Growth
-@st.cache_data
-def run_fpgrowth_model(df_encoded, min_sup, max_length=3):
-    freq_items = fpgrowth(df_encoded, min_support=min_sup, use_colnames=True, max_len=max_length)
-    if not freq_items.empty:
-        freq_items["length"] = freq_items["itemsets"].apply(len)
-        freq_items["jumlah_unit"] = (freq_items["support"] * len(df_encoded)).round().astype(int)
-    return freq_items
-
-
-def format_itemset(fset):
-    return ", ".join(sorted(list(fset)))
-
-
-# --- HEADER APLIKASI ---
-st.title("Analisis Pola Asosiasi Multi-Dimensi pada Data Transaksi Fashion Retail")
-st.markdown(
-    "Implementasi Algoritma **Frequent Pattern Growth (FP-Growth)** untuk Komparasi Pendekatan "
-    "*Single-Dimensional* (Rahmawati et al., 2025) dan *Multi-Dimensional Association Rule Mining* "
-    "dalam Perancangan Strategi Promosi Kanal Pembayaran."
+# ============================================================
+# SIDEBAR NAVIGASI
+# ============================================================
+page = st.sidebar.radio(
+    "Navigasi",
+    ["Dashboard", "EDA Skenario 1", "Skenario 1 - Apriori vs FP-Growth", "EDA Skenario 2", "Skenario 2 - Multidimensional FP-Growth"],
 )
-st.divider()
 
-# --- SIDEBAR: KONFIGURASI DATASET & PARAMETER ---
-st.sidebar.header("Konfigurasi Sumber Data")
-uploaded_file = st.sidebar.file_uploader("Unggah Dataset Mentah CSV (Opsional)", type=["csv"])
-data_source = uploaded_file if uploaded_file is not None else "Fashion_Retail_Sales.csv"
-
+# ============================================================
+# LOAD DATA
+# ============================================================
 try:
-    (
-        df_raw, df_clean, audit_df, basket_dist, total_daily_baskets,
-        df_encoded_ref, avg_items_per_cust, df_encoded_multi
-    ) = prepare_all_pipelines(data_source)
-except FileNotFoundError:
-    st.error("File `Fashion_Retail_Sales.csv` tidak ditemukan pada direktori utama repositori.")
+    if not SCENARIO_1_FILE.exists() or not SCENARIO_2_FILE.exists():
+        st.error("Dataset tidak ditemukan. Pastikan kedua file CSV berada di dalam folder data/ pada repository GitHub.")
+        st.stop()
+    data1 = load_scenario_1(str(SCENARIO_1_FILE))
+    data2 = load_scenario_2(str(SCENARIO_2_FILE))
+except Exception as exc:
+    st.exception(exc)
     st.stop()
 
-st.sidebar.divider()
-st.sidebar.header("Parameter Track 1: Jurnal Acuan")
-st.sidebar.caption("Basis Unit: 50 Pelanggan Unik (Matriks 50 x 50)")
-sup_ref = st.sidebar.slider("Minimum Support (Track 1)", 0.45, 0.85, 0.60, 0.05, format="%.2f")
-conf_ref = st.sidebar.slider("Minimum Confidence (Track 1)", 0.60, 0.95, 0.80, 0.05, format="%.2f")
-lift_ref = st.sidebar.slider("Minimum Lift Ratio (Track 1)", 1.00, 1.50, 1.05, 0.05, format="%.2f")
 
-st.sidebar.divider()
-st.sidebar.header("Parameter Track 2: Multi-Dimensi")
-st.sidebar.caption("Basis Unit: 2.750 Transaksi Valid (Matriks 2.750 x 54)")
-sup_multi = st.sidebar.slider("Minimum Support (Track 2)", 0.0020, 0.0200, 0.0036, 0.0002, format="%.4f")
-conf_multi = st.sidebar.slider("Minimum Confidence (Track 2)", 0.20, 0.90, 0.55, 0.05, format="%.2f")
-lift_multi = st.sidebar.slider("Minimum Lift Ratio (Track 2)", 1.00, 2.00, 1.10, 0.05, format="%.2f")
-focus_payment = st.sidebar.checkbox(
-    "Filter Target Promo Pembayaran (Consequent = Payment & Memuat Product)",
-    value=True
-)
+# ============================================================
+# HALAMAN DASHBOARD
+# ============================================================
+if page == "Dashboard":
+    st.header("Dashboard Penelitian")
+    st.write("Aplikasi ini menyajikan eksplorasi data dan hasil Association Rule Mining dari dua skenario penelitian.")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Transaksi Skenario 1", f"{len(data1):,}")
+    c2.metric("Produk unik Skenario 1", f"{data1['Items_List'].explode().nunique():,}")
+    c3.metric("Baris Skenario 2", f"{len(data2):,}")
+    c4.metric("Produk unik Skenario 2", f"{data2['Item Purchased'].nunique():,}")
 
-# --- EKSEKUSI MODEL ---
-fi_ref = run_fpgrowth_model(df_encoded_ref, sup_ref, max_length=3)
-rules_ref = pd.DataFrame()
-if not fi_ref.empty:
-    r_ref_raw = association_rules(fi_ref, metric="confidence", min_threshold=conf_ref)
-    if not r_ref_raw.empty:
-        rules_ref = r_ref_raw[r_ref_raw["lift"] >= lift_ref].copy()
+    st.subheader("Ruang Lingkup Analisis")
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Skenario 1 — Perbandingan algoritma**")
+        st.write("Dataset transaksi digunakan untuk membandingkan Apriori dan FP-Growth dengan parameter support dan confidence yang sama.")
+        st.write("File: `Data_Transaksi_2.csv`")
+    with right:
+        st.markdown("**Skenario 2 — FP-Growth multidimensi**")
+        st.write("Setiap baris direpresentasikan melalui dimensi produk, metode pembayaran, dan kategori pengeluaran.")
+        st.write("File: `Fashion_Retail_Cleaned.csv`")
+    st.info("Gunakan navigasi di sisi kiri untuk melihat EDA dan menjalankan pemodelan masing-masing skenario.")
 
-fi_multi = run_fpgrowth_model(df_encoded_multi, sup_multi, max_length=3)
-rules_multi = pd.DataFrame()
-if not fi_multi.empty:
-    r_multi_raw = association_rules(fi_multi, metric="confidence", min_threshold=conf_multi)
-    if not r_multi_raw.empty:
-        rules_multi = r_multi_raw[r_multi_raw["lift"] >= lift_multi].copy()
-        if focus_payment:
-            rules_multi = rules_multi[
-                (rules_multi["consequents"].apply(lambda c: len(c) == 1 and any("Payment=" in i for i in c))) &
-                (rules_multi["antecedents"].apply(lambda a: any("Product=" in i for i in a)))
-            ].copy()
 
-# --- STRUKTUR NAVIGASI UTAMA (4 TAHAP CRISP-DM) ---
-tab1, tab2, tab3, tab4 = st.tabs([
-    "1. Data Understanding & EDA",
-    "2. Komparasi Data Preparation",
-    "3. Modeling & Evaluasi FP-Growth",
-    "4. Sintesis & Implikasi Bisnis"
-])
+# ============================================================
+# EDA SKENARIO 1
+# ============================================================
+elif page == "EDA Skenario 1":
+    st.header("Exploratory Data Analysis — Skenario 1")
+    product_counts = data1["Items_List"].explode().value_counts().rename_axis("Produk").reset_index(name="Frekuensi")
+    a, b, c = st.columns(3)
+    a.metric("Jumlah transaksi", f"{len(data1):,}")
+    b.metric("Produk unik", f"{product_counts['Produk'].nunique():,}")
+    c.metric("Rata-rata item/transaksi", f"{data1['Items_List'].str.len().mean():.2f}")
 
-# ==============================================================================
-# TAB 1: DATA UNDERSTANDING & EXPLORATORY DATA ANALYSIS (EDA)
-# ==============================================================================
-with tab1:
-    st.subheader("1.1 Audit Struktur dan Kualitas Dataset Mentah")
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Total Catatan Mentah", f"{len(df_raw):,} Baris", f"{df_raw.shape[1]} Atribut")
-    m2.metric("Missing Purchase Amount", f"{df_raw['Purchase Amount (USD)'].isnull().sum()} Baris", "19,12% dari total data")
-    m3.metric("Missing Review Rating", f"{df_raw['Review Rating'].isnull().sum()} Baris", "Atribut dieliminasi")
-    m4.metric("Keragaman Entitas", f"{df_raw['Item Purchased'].nunique()} Produk", f"{df_raw['Customer Reference ID'].nunique()} Pelanggan Unik")
-    m5.metric("Duplikasi Data", f"{df_raw.duplicated().sum()} Baris", "Periode: Okt 2022 - Okt 2023")
+    st.subheader("Frekuensi Produk")
+    top_n = st.slider("Jumlah produk yang ditampilkan", 5, min(50, len(product_counts)), min(15, len(product_counts)), key="s1_topn")
+    fig = px.bar(product_counts.head(top_n).sort_values("Frekuensi"), x="Frekuensi", y="Produk", orientation="h", title=f"Top {top_n} Produk")
+    st.plotly_chart(fig, use_container_width=True)
+    st.subheader("Pratinjau Dataset")
+    st.dataframe(data1[["Transaction_ID", "Items"]].head(20), use_container_width=True, hide_index=True)
 
-    col_audit, col_desc = st.columns([1.35, 1])
-    with col_audit:
-        st.markdown("**Tabel 1. Ringkasan Audit Atribut Dataset Mentah**")
-        st.dataframe(audit_df, use_container_width=True, hide_index=True)
-    with col_desc:
-        st.markdown("**Tabel 2. Statistik Deskriptif Purchase Amount (N = 2.750 Valid)**")
-        desc_table = df_clean["Purchase Amount (USD)"].describe().round(2).reset_index()
-        desc_table.columns = ["Metrik Statistik", "Nilai (USD)"]
-        st.dataframe(desc_table, use_container_width=True, hide_index=True)
 
-    st.divider()
-    st.subheader("1.2 Analisis Sparsitas Keranjang dan Distribusi Pengeluaran")
-    g1, g2 = st.columns(2)
-    with g1:
-        fig_basket = px.bar(
-            basket_dist,
-            x="Jumlah Item per Keranjang",
-            y="Jumlah Keranjang",
-            text=basket_dist.apply(lambda r: f"{int(r['Jumlah Keranjang']):,} ({r['Persentase (%)']:.2f}%)", axis=1),
-            title=f"Distribusi Ukuran Keranjang Harian ({total_daily_baskets:,} Keranjang Unik)",
-            color_discrete_sequence=[PALETTE_PRIMARY],
-            template="plotly_white"
-        )
-        fig_basket.update_traces(textposition="outside")
-        fig_basket.update_layout(
-            xaxis=dict(tickmode="linear", dtick=1),
-            yaxis=dict(range=[0, basket_dist["Jumlah Keranjang"].max() * 1.18])
-        )
-        st.plotly_chart(fig_basket, use_container_width=True)
-        st.caption(
-            "Keterangan: Sebanyak 97,03% (3.203 dari 3.301 keranjang harian) hanya memuat 1 item produk. "
-            "Kondisi ini mendasari penetapan setiap baris transaksi valid sebagai satu unit kejadian (event) multi-dimensi."
-        )
+# ============================================================
+# MODELING SKENARIO 1
+# ============================================================
+elif page == "Skenario 1 - Apriori vs FP-Growth":
+    st.header("Skenario 1 — Perbandingan Apriori dan FP-Growth")
+    st.write("Kedua algoritma dijalankan pada matriks transaksi yang sama dengan nilai minimum support yang sama. Association rules juga dibentuk dengan minimum confidence yang sama.")
+    col1, col2 = st.columns(2)
+    with col1:
+        min_support_1 = st.slider("Minimum support", 0.001, 0.20, 0.02, 0.001, key="s1_support")
+    with col2:
+        min_conf_1 = st.slider("Minimum confidence", 0.10, 1.00, 0.50, 0.05, key="s1_conf")
 
-    with g2:
-        med_v = df_clean["Purchase Amount (USD)"].median()
-        mean_v = df_clean["Purchase Amount (USD)"].mean()
-        q75_v = df_clean["Purchase Amount (USD)"].quantile(0.75)
-        fig_hist = px.histogram(
-            df_clean,
-            x="Purchase Amount (USD)",
-            nbins=40,
-            title="Distribusi Purchase Amount (USD): Right-Skewed",
-            color_discrete_sequence=[PALETTE_SECONDARY],
-            template="plotly_white"
-        )
-        fig_hist.add_vline(x=med_v, line_dash="dash", line_color=PALETTE_ACCENT, annotation_text=f"Median: ${med_v:.0f}")
-        fig_hist.add_vline(x=mean_v, line_dash="solid", line_color=PALETTE_PRIMARY, annotation_text=f"Mean: ${mean_v:.1f}", annotation_position="top right")
-        fig_hist.add_vline(x=q75_v, line_dash="dot", line_color="#333333", annotation_text=f"Q3: ${q75_v:.0f}", annotation_position="bottom right")
-        st.plotly_chart(fig_hist, use_container_width=True)
-        st.caption(
-            "Keterangan: Nilai ekstrem hingga $4.932,00 menyebabkan distribusi menceng ke kanan (mean $156,71 > median $110,00). "
-            "Batas kuartil ke-75 ($155,00) digunakan sebagai ambang diskretisasi kategori pengeluaran Low dan High."
-        )
+    transactions1 = data1["Items_List"].tolist()
+    matrix1 = encode_transactions(transactions1)
+    st.caption(f"Matriks transaksi hasil encoding: {matrix1.shape[0]:,} transaksi × {matrix1.shape[1]:,} produk")
 
-    st.divider()
-    st.subheader("1.3 Distribusi Produk Terlaris dan Proporsi Metode Pembayaran")
-    g3, g4 = st.columns([1.15, 1])
-    with g3:
-        top_10 = df_raw["Item Purchased"].value_counts().head(10).reset_index()
-        top_10.columns = ["Nama Produk", "Frekuensi"]
-        fig_top10 = px.bar(
-            top_10.iloc[::-1],
-            x="Frekuensi",
-            y="Nama Produk",
-            orientation="h",
-            text="Frekuensi",
-            title="10 Produk dengan Frekuensi Pembelian Tertinggi (N = 3.400)",
-            color_discrete_sequence=[PALETTE_PRIMARY],
-            template="plotly_white"
-        )
-        fig_top10.update_traces(textposition="outside")
-        fig_top10.update_layout(xaxis=dict(range=[0, top_10["Frekuensi"].max() * 1.15]))
-        st.plotly_chart(fig_top10, use_container_width=True)
+    if st.button("Jalankan Apriori dan FP-Growth", type="primary", key="run_s1"):
+        with st.spinner("Menjalankan kedua algoritma..."):
+            start = time.perf_counter()
+            apriori_sets = apriori(matrix1, min_support=min_support_1, use_colnames=True)
+            apriori_time = time.perf_counter() - start
 
-    with g4:
-        cross_sp = pd.crosstab(df_clean["Spending Category"], df_clean["Payment Method"]).reset_index()
-        cross_melt = cross_sp.melt(id_vars="Spending Category", var_name="Metode Pembayaran", value_name="Jumlah Transaksi")
-        fig_sp = px.bar(
-            cross_melt,
-            x="Spending Category",
-            y="Jumlah Transaksi",
-            color="Metode Pembayaran",
-            barmode="group",
-            text="Jumlah Transaksi",
-            title="Proporsi Metode Pembayaran per Kategori Pengeluaran (N = 2.750)",
-            color_discrete_map=COLOR_MAP_PAYMENT,
-            template="plotly_white"
-        )
-        fig_sp.update_traces(textposition="outside")
-        fig_sp.update_layout(yaxis=dict(range=[0, cross_melt["Jumlah Transaksi"].max() * 1.18]))
-        st.plotly_chart(fig_sp, use_container_width=True)
+            start = time.perf_counter()
+            fp_sets = fpgrowth(matrix1, min_support=min_support_1, use_colnames=True)
+            fp_time = time.perf_counter() - start
 
-# ==============================================================================
-# TAB 2: KOMPARASI DATA PREPARATION
-# ==============================================================================
-with tab2:
-    st.subheader("Perbandingan Prosedur Prapemrosesan Data (Dual-Pipeline)")
-    st.markdown(
-        "Dataset mentah diproses melalui dua jalur transformasi terpisah untuk membandingkan metodologi "
-        "penelitian terdahulu dengan pendekatan multi-dimensi yang diusulkan."
-    )
+            apriori_rules = make_rules(apriori_sets, min_conf_1)
+            fp_rules = make_rules(fp_sets, min_conf_1)
 
-    prep_col1, prep_col2 = st.columns(2)
+        st.session_state["s1_results"] = {
+            "apriori_sets": apriori_sets,
+            "fp_sets": fp_sets,
+            "apriori_rules": apriori_rules,
+            "fp_rules": fp_rules,
+            "apriori_time": apriori_time,
+            "fp_time": fp_time,
+            "support": min_support_1,
+            "confidence": min_conf_1,
+        }
 
-    with prep_col1:
-        st.markdown("#### Track 1: Data Preparation Jurnal Acuan (Rahmawati et al., 2025)")
-        st.markdown(
-            f"""
-            1. **Seleksi Atribut:** Mempertahankan `Customer Reference ID` dan `Item Purchased` (seluruh 3.400 baris valid).
-            2. **Konstruksi Keranjang:** Mengelompokkan seluruh riwayat pembelian berdasarkan `Customer Reference ID` menjadi 50 keranjang pelanggan.
-            3. **Kepadatan Data:** Rata-rata setiap pelanggan membeli **{avg_items_per_cust:.1f} produk unik** dari 50 produk tersedia (kepadatan matriks {(avg_items_per_cust / 50) * 100:.1f}%).
-            4. **Transaction Encoding:** Menghasilkan matriks biner berdimensi **50 baris x 50 kolom produk**.
-            """
-        )
-        st.metric("Dimensi Matriks Track 1", f"{df_encoded_ref.shape[0]} x {df_encoded_ref.shape[1]}", "Unit: Customer Reference ID")
-        st.markdown("**Pratinjau Matriks Encoding Track 1 (5 Baris x 8 Kolom Pertama):**")
-        st.dataframe(df_encoded_ref.iloc[:5, :8], use_container_width=True)
+    result = st.session_state.get("s1_results")
+    if result:
+        st.subheader("Ringkasan Perbandingan")
+        summary = pd.DataFrame([
+            {"Algoritma": "Apriori", "Frequent Itemsets": len(result["apriori_sets"]), "Association Rules": len(result["apriori_rules"]), "Waktu (detik)": result["apriori_time"]},
+            {"Algoritma": "FP-Growth", "Frequent Itemsets": len(result["fp_sets"]), "Association Rules": len(result["fp_rules"]), "Waktu (detik)": result["fp_time"]},
+        ])
+        st.dataframe(summary, use_container_width=True, hide_index=True)
+        st.download_button("Unduh tabel perbandingan", summary.to_csv(index=False).encode("utf-8-sig"), "Perbandingan_Apriori_FP_Growth.csv", "text/csv")
 
-    with prep_col2:
-        st.markdown("#### Track 2: Data Preparation Multi-Dimensi (Pendekatan Usulan)")
-        st.markdown(
-            """
-            1. **Pembersihan Data:** Menghapus 650 baris dengan nilai kosong pada `Purchase Amount (USD)` (`dropna`), menghasilkan **2.750 transaksi valid**.
-            2. **Diskretisasi Kuantil (Q3):** Membagi nominal belanja pada batas kuartil ke-75 ($155,00) menjadi `Spending=Low` (2.062 transaksi) dan `Spending=High` (688 transaksi).
-            3. **Penyematan Prefiks Dimensi:** Menggabungkan atribut `Product=`, `Spending=`, dan `Payment=` pada setiap transaksi individual.
-            4. **Transaction Encoding:** Menghasilkan matriks biner berdimensi **2.750 baris x 54 kolom fitur**.
-            """
-        )
-        st.metric("Dimensi Matriks Track 2", f"{df_encoded_multi.shape[0]} x {df_encoded_multi.shape[1]}", "Unit: Transaksi Individual")
-        st.markdown("**Pratinjau Matriks Encoding Track 2 (5 Baris Pertama):**")
-        preview_cols = [c for c in df_encoded_multi.columns if "Payment=" in c or "Spending=" in c] + list(df_encoded_multi.columns[4:8])
-        st.dataframe(df_encoded_multi[preview_cols].head(5), use_container_width=True)
-
-# ==============================================================================
-# TAB 3: MODELING & EVALUASI FP-GROWTH
-# ==============================================================================
-with tab3:
-    mode_view = st.radio(
-        "Pilih Skenario Pemodelan:",
-        [
-            "Track 2: Pendekatan Multi-Dimensi (Skenario Promo Kanal Pembayaran)",
-            "Track 1: Jurnal Acuan — Rahmawati et al. (2025)"
-        ],
-        horizontal=True
-    )
-    st.divider()
-
-    if "Track 2" in mode_view:
-        st.subheader("3.1 Hasil Pemodelan Track 2: Multi-Dimensi (Promo Kanal Pembayaran)")
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Unit Analisis", "2.750 Transaksi", "Matriks 2.750 x 54")
-        k2.metric("Frequent Itemsets", f"{len(fi_multi):,}", f"Min Support: {sup_multi:.4f}")
-        k3.metric("Aturan Terpilih", f"{len(rules_multi):,}", f"Conf >= {conf_multi:.0%} | Lift >= {lift_multi:.2f}")
-        k4.metric("Lift Ratio Tertinggi", f"{rules_multi['lift'].max():.2f}x" if not rules_multi.empty else "0.00x")
-
-        if rules_multi.empty:
-            st.warning("Tidak ditemukan aturan yang memenuhi kombinasi parameter saat ini. Sesuaikan nilai ambang batas pada panel kiri.")
-        else:
-            df_m = rules_multi.copy()
-            df_m["Jumlah Transaksi"] = (df_m["support"] * len(df_encoded_multi)).round().astype(int)
-            df_m["Kategori Skema Promo"] = df_m["antecedents"].apply(
-                lambda a: "Promo Cicilan / High-Spend (3D)" if "Spending=High" in a
-                else ("Promo Cashback Reguler (3D)" if "Spending=Low" in a else "Promo Langsung Produk (2D)")
-            )
-            df_m["Antecedents (X)"] = df_m["antecedents"].apply(format_itemset)
-            df_m["Consequents (Y)"] = df_m["consequents"].apply(format_itemset)
-            df_m = df_m.sort_values(by=["lift", "confidence"], ascending=False).reset_index(drop=True)
-
-            cols_m = ["Kategori Skema Promo", "Antecedents (X)", "Consequents (Y)", "Jumlah Transaksi", "support", "confidence", "lift"]
-            st.dataframe(
-                df_m[cols_m].style.format({"support": "{:.4f}", "confidence": "{:.2%}", "lift": "{:.2f}"}),
-                use_container_width=True
-            )
-
-            csv_m = df_m[cols_m].to_csv(index=False).encode("utf-8")
-            st.download_button(
-                label="Unduh Hasil Aturan Multi-Dimensi (CSV)",
-                data=csv_m,
-                file_name="aturan_asosiasi_multidimensi.csv",
-                mime="text/csv"
-            )
-
-            c_left, c_right = st.columns(2)
-            with c_left:
-                fig_sc_m = px.scatter(
-                    df_m,
-                    x="support",
-                    y="confidence",
-                    size="lift",
-                    color="Consequents (Y)",
-                    hover_data=["Antecedents (X)", "Jumlah Transaksi", "lift"],
-                    title="Sebaran Support vs Confidence (Track 2: Multi-Dimensi)",
-                    color_discrete_map=COLOR_MAP_PAYMENT,
-                    template="plotly_white"
-                )
-                st.plotly_chart(fig_sc_m, use_container_width=True)
-            with c_right:
-                top10_m = df_m.head(10).copy()
-                top10_m["Aturan"] = top10_m["Antecedents (X)"] + " -> " + top10_m["Consequents (Y)"]
-                fig_bar_m = px.bar(
-                    top10_m.iloc[::-1],
-                    x="lift",
-                    y="Aturan",
-                    orientation="h",
-                    color="Consequents (Y)",
-                    title="10 Aturan Tertinggi Berdasarkan Lift Ratio (Track 2)",
-                    color_discrete_map=COLOR_MAP_PAYMENT,
-                    template="plotly_white"
-                )
-                st.plotly_chart(fig_bar_m, use_container_width=True)
-
+        tab1, tab2, tab3, tab4 = st.tabs(["Apriori Itemsets", "FP-Growth Itemsets", "Apriori Rules", "FP-Growth Rules"])
+        with tab1:
+            st.dataframe(result["apriori_sets"].assign(itemsets=result["apriori_sets"]["itemsets"].apply(lambda x: ", ".join(sorted(x)))), use_container_width=True, hide_index=True)
+            st.download_button("Unduh Apriori itemsets", result["apriori_sets"].assign(itemsets=result["apriori_sets"]["itemsets"].apply(lambda x: ", ".join(sorted(x)))).to_csv(index=False).encode("utf-8-sig"), "Apriori_Frequent_Itemsets.csv", "text/csv")
+        with tab2:
+            st.dataframe(result["fp_sets"].assign(itemsets=result["fp_sets"]["itemsets"].apply(lambda x: ", ".join(sorted(x)))), use_container_width=True, hide_index=True)
+            st.download_button("Unduh FP-Growth itemsets", result["fp_sets"].assign(itemsets=result["fp_sets"]["itemsets"].apply(lambda x: ", ".join(sorted(x)))).to_csv(index=False).encode("utf-8-sig"), "FP_Growth_Frequent_Itemsets.csv", "text/csv")
+        with tab3:
+            display_rules_table(result["apriori_rules"], "Apriori")
+        with tab4:
+            display_rules_table(result["fp_rules"], "FP_Growth")
     else:
-        st.subheader("3.2 Hasil Pemodelan Track 1: Jurnal Acuan (Rahmawati et al., 2025)")
-        r1, r2, r3, r4 = st.columns(4)
-        r1.metric("Unit Analisis", "50 Pelanggan", "Matriks 50 x 50")
-        r2.metric("Frequent Itemsets", f"{len(fi_ref):,}", f"Min Support: {sup_ref:.2f}")
-        r3.metric("Aturan Antar-Produk", f"{len(rules_ref):,}", f"Conf >= {conf_ref:.0%} | Lift >= {lift_ref:.2f}")
-        r4.metric("Lift Ratio Tertinggi", f"{rules_ref['lift'].max():.2f}x" if not rules_ref.empty else "0.00x")
+        st.warning("Atur parameter, lalu klik tombol Jalankan Apriori dan FP-Growth untuk menghasilkan hasil pemodelan.")
 
-        if rules_ref.empty:
-            st.warning("Tidak ditemukan aturan antar-produk pada parameter saat ini. Sesuaikan parameter Track 1 pada panel kiri.")
-        else:
-            df_r = rules_ref.copy()
-            df_r["Jumlah Pelanggan"] = (df_r["support"] * len(df_encoded_ref)).round().astype(int)
-            df_r["Antecedents (Produk X)"] = df_r["antecedents"].apply(format_itemset)
-            df_r["Consequents (Produk Y)"] = df_r["consequents"].apply(format_itemset)
-            df_r = df_r.sort_values(by=["lift", "confidence"], ascending=False).reset_index(drop=True)
 
-            cols_r = ["Antecedents (Produk X)", "Consequents (Produk Y)", "Jumlah Pelanggan", "support", "confidence", "lift"]
-            st.dataframe(
-                df_r[cols_r].style.format({"support": "{:.2%}", "confidence": "{:.2%}", "lift": "{:.2f}"}),
-                use_container_width=True
-            )
+# ============================================================
+# EDA SKENARIO 2
+# ============================================================
+elif page == "EDA Skenario 2":
+    st.header("Exploratory Data Analysis — Skenario 2")
+    a, b, c = st.columns(3)
+    a.metric("Jumlah baris", f"{len(data2):,}")
+    b.metric("Produk unik", f"{data2['Item Purchased'].nunique():,}")
+    c.metric("Metode pembayaran", f"{data2['Payment Method'].nunique():,}")
 
-            csv_r = df_r[cols_r].to_csv(index=False).encode("utf-8")
-            st.download_button(
-                label="Unduh Hasil Aturan Jurnal Acuan (CSV)",
-                data=csv_r,
-                file_name="aturan_asosiasi_jurnal_acuan.csv",
-                mime="text/csv"
-            )
+    left, right = st.columns(2)
+    with left:
+        product_counts = data2["Item Purchased"].value_counts().rename_axis("Produk").reset_index(name="Frekuensi")
+        fig_product = px.bar(product_counts.head(15).sort_values("Frekuensi"), x="Frekuensi", y="Produk", orientation="h", title="15 Produk Paling Sering Dibeli")
+        st.plotly_chart(fig_product, use_container_width=True)
+    with right:
+        payment_counts = data2["Payment Method"].value_counts().rename_axis("Metode Pembayaran").reset_index(name="Frekuensi")
+        fig_payment = px.pie(payment_counts, names="Metode Pembayaran", values="Frekuensi", title="Distribusi Metode Pembayaran")
+        st.plotly_chart(fig_payment, use_container_width=True)
 
-            c_left_r, c_right_r = st.columns(2)
-            with c_left_r:
-                fig_sc_r = px.scatter(
-                    df_r,
-                    x="support",
-                    y="confidence",
-                    size="lift",
-                    hover_data=["Antecedents (Produk X)", "Consequents (Produk Y)", "Jumlah Pelanggan"],
-                    title="Sebaran Support vs Confidence (Track 1: Jurnal Acuan)",
-                    color_discrete_sequence=[PALETTE_PRIMARY],
-                    template="plotly_white"
-                )
-                st.plotly_chart(fig_sc_r, use_container_width=True)
-            with c_right_r:
-                top10_r = df_r.head(10).copy()
-                top10_r["Aturan"] = top10_r["Antecedents (Produk X)"] + " -> " + top10_r["Consequents (Produk Y)"]
-                fig_bar_r = px.bar(
-                    top10_r.iloc[::-1],
-                    x="lift",
-                    y="Aturan",
-                    orientation="h",
-                    title="10 Aturan Antar-Produk Tertinggi Berdasarkan Lift Ratio (Track 1)",
-                    color_discrete_sequence=[PALETTE_SECONDARY],
-                    template="plotly_white"
-                )
-                st.plotly_chart(fig_bar_r, use_container_width=True)
+    spending_counts = data2["Spending Category"].value_counts().rename_axis("Kategori Pengeluaran").reset_index(name="Frekuensi")
+    fig_spending = px.bar(spending_counts, x="Kategori Pengeluaran", y="Frekuensi", title="Distribusi Spending Category", text="Frekuensi")
+    st.plotly_chart(fig_spending, use_container_width=True)
 
-# ==============================================================================
-# TAB 4: SINTESIS PERBANDINGAN & IMPLIKASI BISNIS
-# ==============================================================================
-with tab4:
-    st.subheader("Evaluasi Komparatif Metodologi dan Implikasi Strategis")
+    st.subheader("Pemeriksaan Missing Values pada Dataset yang Digunakan")
+    missing = data2.isna().sum().rename("Missing Values").to_frame()
+    st.dataframe(missing, use_container_width=True)
+    st.subheader("Pratinjau Dataset")
+    st.dataframe(data2.head(20), use_container_width=True, hide_index=True)
 
-    comp_df = pd.DataFrame({
-        "Dimensi Evaluasi": [
-            "Definisi Unit Keranjang",
-            "Jumlah Unit Analisis",
-            "Kepadatan Matriks (Density)",
-            "Kalibrasi Minimum Support",
-            "Cakupan Atribut Transaksi",
-            "Keterbatasan Metodologis",
-            "Relevansi Keputusan Bisnis"
-        ],
-        "Track 1: Jurnal Acuan (Rahmawati et al., 2025)": [
-            "Agregasi riwayat pembelian per Customer Reference ID",
-            "50 keranjang pelanggan (dari 3.400 catatan)",
-            f"Sangat padat ({(avg_items_per_cust / 50) * 100:.1f}% terisi per pelanggan)",
-            "Tinggi (50% - 85%), karena akumulasi transaksi 1 tahun penuh",
-            "Single-dimensional (hanya entitas produk)",
-            "Menggabungkan pembelian beda tanggal ke dalam satu keranjang (artificial co-occurrence)",
-            "Terbatas pada rekomendasi produk umum berbasis riwayat historis jangka panjang"
-        ],
-        "Track 2: Pendekatan Multi-Dimensi (Usulan)": [
-            "Transaksi individual per kejadian belanja (event-level)",
-            "2.750 transaksi valid (setelah pembersihan missing nominal)",
-            "Jarang / Sparse (3 fitur aktif dari 54 kolom per transaksi)",
-            "Rendah-spesifik (0,36% - 2,65%), menyesuaikan 50 variasi produk",
-            "Multi-dimensional (Product=, Spending=Low/High, Payment=Cash/Credit Card)",
-            "Tidak memetakan bundling antar-item dalam satu kunjungan karena 97,03% belanja tunggal",
-            "Presisi tinggi untuk perancangan promo spesifik kanal pembayaran (cashback dan cicilan kartu kredit)"
-        ]
-    })
-    st.table(comp_df)
 
-    st.markdown("#### Implikasi Manajerial bagi Ritel Fashion")
-    st.markdown(
-        """
-        * **Optimalisasi Program Kartu Kredit pada Segmen High-Spend:** Kombinasi aturan tiga dimensi 
-          `{Product=X, Spending=High} -> {Payment=Credit Card}` memberikan dasar kuantitatif untuk menetapkan 
-          produk mana yang layak mendapatkan fasilitas cicilan 0% atau *cashback* dengan syarat minimum transaksi.
-        * **Efisiensi Subsidi Promosi Reguler:** Aturan dua dimensi `{Product=X} -> {Payment=Y}` memisahkan 
-          produk yang secara alami dibeli menggunakan tunai maupun kartu kredit, sehingga insentif kanal pembayaran 
-          dapat diarahkan secara selektif tanpa menggerus margin pada produk berfrekuensi rendah.
-        """
-    )
+# ============================================================
+# MODELING SKENARIO 2
+# ============================================================
+else:
+    st.header("Skenario 2 — Multidimensional FP-Growth")
+    st.write("Setiap baris data direpresentasikan sebagai satu transaksi yang memuat tiga dimensi: produk, metode pembayaran, dan kategori pengeluaran.")
+    st.markdown("**Parameter final penelitian:** minimum support = 0,0036; minimum confidence = 0,55; lift > 1,10.")
+
+    transactions2 = []
+    for _, row in data2.iterrows():
+        transactions2.append([
+            f"Product={str(row['Item Purchased']).strip()}",
+            f"Payment={str(row['Payment Method']).strip()}",
+            f"Spending={str(row['Spending Category']).strip()}",
+        ])
+    matrix2 = encode_transactions(transactions2)
+    st.caption(f"Matriks transaksi hasil encoding: {matrix2.shape[0]:,} transaksi × {matrix2.shape[1]:,} item multidimensi")
+
+    support_2 = st.number_input("Minimum support", min_value=0.0001, max_value=1.0, value=0.0036, step=0.0001, format="%.4f", key="s2_support")
+    confidence_2 = st.number_input("Minimum confidence", min_value=0.01, max_value=1.0, value=0.55, step=0.01, format="%.2f", key="s2_conf")
+    lift_2 = st.number_input("Minimum lift (aturan menggunakan lift > nilai ini)", min_value=0.0, max_value=20.0, value=1.10, step=0.05, format="%.2f", key="s2_lift")
+
+    if st.button("Jalankan FP-Growth Multidimensi", type="primary", key="run_s2"):
+        with st.spinner("Menjalankan FP-Growth dan membentuk association rules..."):
+            start = time.perf_counter()
+            itemsets2 = fpgrowth(matrix2, min_support=support_2, use_colnames=True)
+            elapsed2 = time.perf_counter() - start
+            rules2 = make_rules(itemsets2, confidence_2)
+
+            if not rules2.empty:
+                # Fokus aturan: antecedent memuat dimensi Product dan consequent memuat Payment/Spending.
+                target_rules = rules2[
+                    rules2["antecedents"].apply(lambda s: any(str(x).startswith("Product=") for x in s))
+                    & rules2["consequents"].apply(lambda s: any(str(x).startswith(("Payment=", "Spending=")) for x in s))
+                    & (rules2["lift"] > lift_2)
+                ].copy()
+            else:
+                target_rules = pd.DataFrame()
+
+        st.session_state["s2_results"] = {
+            "itemsets": itemsets2,
+            "rules": rules2,
+            "target_rules": target_rules,
+            "elapsed": elapsed2,
+            "support": support_2,
+            "confidence": confidence_2,
+            "lift": lift_2,
+        }
+
+    result2 = st.session_state.get("s2_results")
+    if result2:
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Frequent itemsets", f"{len(result2['itemsets']):,}")
+        m2.metric("Seluruh association rules", f"{len(result2['rules']):,}")
+        m3.metric("Aturan setelah filter", f"{len(result2['target_rules']):,}")
+        st.metric("Waktu eksekusi FP-Growth", f"{result2['elapsed']:.4f} detik")
+
+        tab1, tab2, tab3 = st.tabs(["Frequent Itemsets", "Seluruh Rules", "Rules Terfilter"])
+        with tab1:
+            sets_view = result2["itemsets"].copy()
+            if not sets_view.empty:
+                sets_view["itemsets"] = sets_view["itemsets"].apply(lambda x: ", ".join(sorted(x)))
+            st.dataframe(sets_view, use_container_width=True, hide_index=True)
+            st.download_button("Unduh frequent itemsets", sets_view.to_csv(index=False).encode("utf-8-sig"), "Hasil_Frequent_Itemsets_Skenario_2.csv", "text/csv")
+        with tab2:
+            display_rules_table(result2["rules"], "Skenario_2_Seluruh")
+        with tab3:
+            st.caption("Aturan ditampilkan jika antecedent mengandung Product, consequent mengandung Payment atau Spending, dan lift lebih besar dari ambang yang dipilih.")
+            display_rules_table(result2["target_rules"], "Skenario_2_Terfilter")
+    else:
+        st.warning("Klik tombol Jalankan FP-Growth Multidimensi untuk menghasilkan frequent itemsets dan association rules.")
+
+st.sidebar.divider()
+st.sidebar.caption("Final Project Data Mining — Kelompok 6")
+st.sidebar.caption("Hasil ditampilkan berdasarkan dataset yang disertakan dalam repository aplikasi.")
