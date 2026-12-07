@@ -13,13 +13,38 @@ except ImportError:
 
 
 # ---------------------------------------------------------------------
-# Konfigurasi aplikasi dan lokasi dataset
+# Konfigurasi Halaman & Gaya Visual
 # ---------------------------------------------------------------------
 st.set_page_config(
-    page_title="Fashion Retail | Data Mining",
-    page_icon="",
+    page_title="Fashion Retail | Association Rule Mining",
+    page_icon="📊",
     layout="wide",
     initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 2rem;
+    }
+    div[data-testid="stMetric"] {
+        background-color: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        padding: 1rem 1.2rem;
+        border-radius: 0.6rem;
+    }
+    .insight-card {
+        background-color: #F8FAFC;
+        border-left: 4px solid #1E3A8A;
+        padding: 1rem 1.2rem;
+        border-radius: 0.4rem;
+        margin-bottom: 0.8rem;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -30,26 +55,20 @@ RAW_S2 = DATA_DIR / "Fashion_Retail_Sales2.csv"
 PREP_S1 = DATA_DIR / "Fashion_Retail_Scenario_1_Preprocessed.csv"
 PREP_S2 = DATA_DIR / "Fashion_Retail_Scenario_2_Preprocessed.csv"
 
-st.title("Final Project Data Mining")
-st.caption("Analisis asosiasi pada data Fashion Retail dengan dua skenario penelitian.")
-
-
 @st.cache_data
 def read_csv_cached(path_string):
     return pd.read_csv(path_string)
 
 
 def load_raw(path, fallback=None):
-    """Membaca data mentah; fallback dipakai karena kedua file mentah identik."""
     if path.exists():
         return read_csv_cached(str(path)), path.name
     if fallback is not None and fallback.exists():
-        return read_csv_cached(str(fallback)), fallback.name + " (salinan sumber yang sama)"
+        return read_csv_cached(str(fallback)), fallback.name
     return None, None
 
 
 def load_preprocessed(path, uploaded_file):
-    """Membaca output Data Preparation tanpa menjalankan preprocessing ulang."""
     if uploaded_file is not None:
         return pd.read_csv(uploaded_file)
     if path.exists():
@@ -58,30 +77,65 @@ def load_preprocessed(path, uploaded_file):
 
 
 def itemset_to_text(itemset):
-    return ", ".join(sorted(map(str, itemset)))
+    return " + ".join(sorted(map(str, itemset)))
 
 
 def format_itemsets(itemsets):
     if itemsets is None or itemsets.empty:
-        return pd.DataFrame(columns=["itemsets", "support", "length"])
+        return pd.DataFrame(columns=["Itemsets", "Support (%)", "Jumlah Item"])
     result = itemsets.copy()
-    result["itemsets"] = result["itemsets"].apply(itemset_to_text)
-    result["length"] = itemsets["itemsets"].apply(len)
-    return result.sort_values(["length", "itemsets"]).reset_index(drop=True)
+    result["Itemsets"] = result["itemsets"].apply(itemset_to_text)
+    result["Support (%)"] = result["support"] * 100
+    result["Jumlah Item"] = itemsets["itemsets"].apply(len)
+    cols = ["Itemsets", "Jumlah Item", "Support (%)"]
+    return result[cols].sort_values(["Jumlah Item", "Support (%)"], ascending=[True, False]).reset_index(drop=True)
 
 
 def format_rules(rules):
     if rules is None or rules.empty:
         return pd.DataFrame(columns=[
-            "antecedents", "consequents", "support", "confidence", "lift"
+            "Jika (Antecedent)", "Maka (Consequent)", "Support (%)", "Confidence (%)", "Lift Ratio"
         ])
     result = rules.copy()
-    result["antecedents"] = result["antecedents"].apply(itemset_to_text)
-    result["consequents"] = result["consequents"].apply(itemset_to_text)
-    cols = ["antecedents", "consequents", "support", "confidence", "lift"]
+    result["Jika (Antecedent)"] = result["antecedents"].apply(itemset_to_text)
+    result["Maka (Consequent)"] = result["consequents"].apply(itemset_to_text)
+    result["Support (%)"] = result["support"] * 100
+    result["Confidence (%)"] = result["confidence"] * 100
+    result["Lift Ratio"] = result["lift"]
+    cols = ["Jika (Antecedent)", "Maka (Consequent)", "Support (%)", "Confidence (%)", "Lift Ratio"]
     return result[cols].sort_values(
-        ["lift", "confidence"], ascending=False
+        ["Lift Ratio", "Confidence (%)"], ascending=False
     ).reset_index(drop=True)
+
+
+def render_rules_table(df_rules):
+    st.dataframe(
+        df_rules,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Jika (Antecedent)": st.column_config.TextColumn("Kondisi Pembelian (Antecedent)", width="large"),
+            "Maka (Consequent)": st.column_config.TextColumn("Target Pola (Consequent)", width="medium"),
+            "Support (%)": st.column_config.NumberColumn("Support", format="%.2f%%"),
+            "Confidence (%)": st.column_config.ProgressColumn(
+                "Confidence", format="%.2f%%", min_value=0, max_value=100
+            ),
+            "Lift Ratio": st.column_config.NumberColumn("Lift Ratio", format="%.2fx"),
+        },
+    )
+
+
+def render_itemsets_table(df_itemsets):
+    st.dataframe(
+        df_itemsets,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Itemsets": st.column_config.TextColumn("Kombinasi Item", width="large"),
+            "Jumlah Item": st.column_config.NumberColumn("Panjang Itemset", format="%d"),
+            "Support (%)": st.column_config.NumberColumn("Support", format="%.2f%%"),
+        },
+    )
 
 
 def display_download(df, filename, label):
@@ -96,324 +150,385 @@ def display_download(df, filename, label):
 def show_missing_file(path):
     st.warning(
         f"File **{path.name}** belum ditemukan di folder `data/`. "
-        "Unggah file hasil Data Preparation melalui komponen unggah di bawah "
-        "atau letakkan file tersebut pada folder `data/`."
+        "Silakan unggah file hasil Data Preparation melalui tombol di atas."
     )
 
 
 # ---------------------------------------------------------------------
-# Navigasi
+# Sidebar Navigasi
 # ---------------------------------------------------------------------
-pages = [
-    "Dashboard",
-    "EDA Skenario 1",
-    "Modeling Skenario 1",
-    "EDA Skenario 2",
-    "Modeling Skenario 2",
-]
-page = st.sidebar.radio("Navigasi", pages)
-st.sidebar.divider()
-st.sidebar.caption(
-    "Skenario 1: FP-Growth multidimensi\n\n"
-    "Skenario 2: perbandingan Apriori dan FP-Growth"
-)
+with st.sidebar:
+    st.markdown("### 📊 FP Data Mining")
+    st.caption("Analisis Pola Asosiasi Transaksi Fashion Retail")
+    st.divider()
+
+    pages = [
+        "Ringkasan Proyek",
+        "EDA — Skenario 1",
+        "Modeling — Skenario 1",
+        "EDA — Skenario 2",
+        "Modeling — Skenario 2",
+    ]
+    page = st.radio("Menu Utama", pages, label_visibility="collapsed")
+
+    st.divider()
+    with st.expander("Panduan Singkat Metrik", expanded=False):
+        st.markdown(
+            """
+            - **Support:** Frekuensi kemunculan kombinasi dalam seluruh transaksi.
+            - **Confidence:** Peluang terjadinya target (*Consequent*) jika kondisi (*Antecedent*) terpenuhi.
+            - **Lift Ratio:** Kekuatan hubungan dibanding kejadian acak (**> 1.00** berarti korelasi positif).
+            """
+        )
 
 
 # ---------------------------------------------------------------------
-# Dashboard
+# 1. Ringkasan Proyek (Dashboard)
 # ---------------------------------------------------------------------
-if page == "Dashboard":
-    st.header("Dashboard")
-    st.write(
-        "Aplikasi menyajikan eksplorasi data mentah dan hasil pemodelan dari "
-        "dua skenario. Kedua skenario berasal dari sumber data mentah yang sama, "
-        "tetapi menggunakan representasi transaksi dan hasil preprocessing "
-        "yang berbeda."
+if page == "Ringkasan Proyek":
+    st.title("Analisis Pola Asosiasi — Fashion Retail")
+    st.markdown(
+        "Dashboard eksplorasi data dan pemodelan *Association Rule Mining* untuk mengidentifikasi "
+        "perilaku belanja dan preferensi kanal pembayaran pelanggan."
     )
+    st.divider()
 
-    raw1, raw1_name = load_raw(RAW_S1)
-    raw2, raw2_name = load_raw(RAW_S2, fallback=RAW_S1)
+    raw1, _ = load_raw(RAW_S1)
     p1 = load_preprocessed(PREP_S1, None)
     p2 = load_preprocessed(PREP_S2, None)
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Baris data mentah", f"{len(raw1):,}" if raw1 is not None else "Tidak tersedia")
-    c2.metric("Transaksi Skenario 1", f"{len(p1):,}" if p1 is not None else "Belum tersedia")
-    c3.metric("Transaksi Skenario 2", f"{len(p2):,}" if p2 is not None else "Belum tersedia")
-    c4.metric("Atribut mentah", f"{len(raw1.columns)}" if raw1 is not None else "—")
+    c1.metric("Data Mentah", f"{len(raw1):,} baris" if raw1 is not None else "N/A")
+    c2.metric("Data Bersih (Skenario 1)", f"{len(p1):,} transaksi" if p1 is not None else "Belum tersedia")
+    c3.metric("Profil Pelanggan (Skenario 2)", f"{len(p2):,} pelanggan" if p2 is not None else "Belum tersedia")
+    c4.metric("Atribut Awal", f"{len(raw1.columns)} kolom" if raw1 is not None else "—")
 
-    st.subheader("Gambaran kedua skenario")
-    left, right = st.columns(2)
-    with left:
-        st.markdown("**Skenario 1 — Analisis asosiasi multidimensi**")
-        st.write(
-            "- Unit transaksi: satu baris kejadian pembelian.\n"
-            "- Dimensi item: Product, Payment, dan Spending.\n"
-            "- Algoritma: FP-Growth.\n"
-            "- Input modeling: `Fashion_Retail_Scenario_1_Preprocessed.csv`."
-        )
-    with right:
-        st.markdown("**Skenario 2 — Perbandingan algoritma**")
-        st.write(
-            "- Unit transaksi: satu pelanggan.\n"
-            "- Dimensi item: Product.\n"
-            "- Algoritma: Apriori dan FP-Growth.\n"
-            "- Input modeling: `Fashion_Retail_Scenario_2_Preprocessed.csv`."
-        )
+    st.markdown("### Perbandingan Pendekatan Penelitian")
+    col_s1, col_s2 = st.columns(2, gap="large")
 
-    st.info(
-        "Aplikasi tidak mengulang Data Preparation. Halaman modeling membaca "
-        "langsung file CSV hasil preprocessing yang dihasilkan pada tahap sebelumnya."
-    )
+    with col_s1:
+        with st.container(border=True):
+            st.subheader("Skenario 1: Asosiasi Multidimensi")
+            st.caption("Fokus Penelitian Utama — FP-Growth")
+            st.markdown(
+                """
+                - **Unit Analisis:** Per kejadian transaksi (*transaction event*).
+                - **Dimensi Fitur:** Produk (`Product=`), Pengeluaran (`Spending=`), dan Pembayaran (`Payment=`).
+                - **Tujuan:** Menemukan kombinasi produk dan tingkat pengeluaran yang mendorong pemilihan metode pembayaran tertentu.
+                """
+            )
+
+    with col_s2:
+        with st.container(border=True):
+            st.subheader("Skenario 2: Komparasi Algoritma")
+            st.caption("Studi Pembanding — Apriori vs FP-Growth")
+            st.markdown(
+                """
+                - **Unit Analisis:** Agregasi riwayat pembelian per pelanggan.
+                - **Dimensi Fitur:** Single-dimension antar-produk (`Item Purchased`).
+                - **Tujuan:** Mengevaluasi kesamaan *frequent itemsets* dan perbandingan kecepatan komputasi antara Apriori dan FP-Growth.
+                """
+            )
 
 
 # ---------------------------------------------------------------------
-# EDA Skenario 1
+# 2. EDA Skenario 1
 # ---------------------------------------------------------------------
-elif page == "EDA Skenario 1":
-    st.header("Exploratory Data Analysis — Skenario 1")
+elif page == "EDA — Skenario 1":
+    st.title("Exploratory Data Analysis — Skenario 1")
     df, source_name = load_raw(RAW_S1)
     if df is None:
-        st.error(f"Dataset mentah {RAW_S1.name} tidak ditemukan.")
+        st.error(f"Dataset {RAW_S1.name} tidak ditemukan.")
         st.stop()
 
-    st.caption(f"Sumber data: {source_name}")
-    st.write("Eksplorasi atribut produk, nominal pembelian, dan metode pembayaran.")
-    a, b, c = st.columns(3)
-    a.metric("Jumlah baris", f"{len(df):,}")
-    a.metric("Produk unik", f"{df['Item Purchased'].nunique():,}" if "Item Purchased" in df else "—")
-    a.metric("Pelanggan unik", f"{df['Customer Reference ID'].nunique():,}" if "Customer Reference ID" in df else "—")
+    st.caption(f"Sumber dataset: `{source_name}`")
 
-    st.subheader("Ringkasan data")
-    st.dataframe(df.describe(include="all").T, use_container_width=True)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Total Catatan", f"{len(df):,}")
+    m2.metric("Jenis Produk", f"{df['Item Purchased'].nunique():,}" if "Item Purchased" in df else "—")
+    m3.metric("Pelanggan Unik", f"{df['Customer Reference ID'].nunique():,}" if "Customer Reference ID" in df else "—")
+    m4.metric("Metode Bayar", f"{df['Payment Method'].nunique():,}" if "Payment Method" in df else "—")
 
-    st.subheader("Distribusi produk")
-    if "Item Purchased" in df:
-        counts = df["Item Purchased"].value_counts().head(20)
-        st.bar_chart(counts)
+    tab_vis, tab_stat, tab_qual = st.tabs(["Visualisasi Distribusi", "Statistik Deskriptif", "Kualitas & Kelengkapan Data"])
 
-    col1, col2 = st.columns(2)
-    with col1:
-        st.subheader("Metode pembayaran")
-        if "Payment Method" in df:
-            st.bar_chart(df["Payment Method"].value_counts())
-    with col2:
-        st.subheader("Nominal pembelian")
-        if "Purchase Amount (USD)" in df:
-            amount = pd.to_numeric(df["Purchase Amount (USD)"], errors="coerce").dropna()
-            fig, ax = plt.subplots()
-            ax.hist(amount, bins=20)
-            ax.set_xlabel("Purchase Amount (USD)")
-            ax.set_ylabel("Frekuensi")
-            st.pyplot(fig)
-            plt.close(fig)
+    with tab_vis:
+        col_left, col_right = st.columns([3, 2], gap="large")
+        with col_left:
+            st.subheader("15 Produk Paling Sering Dibeli")
+            if "Item Purchased" in df:
+                counts = df["Item Purchased"].value_counts().head(15)
+                st.bar_chart(counts, color="#1E3A8A")
 
-    st.subheader("Kelengkapan data")
-    missing = df.isna().sum().rename("Jumlah nilai kosong").to_frame()
-    st.dataframe(missing, use_container_width=True)
+        with col_right:
+            st.subheader("Proporsi Metode Pembayaran")
+            if "Payment Method" in df:
+                st.bar_chart(df["Payment Method"].value_counts(), color="#3B82F6")
+
+            st.subheader("Sebaran Nominal Pembelian (USD)")
+            if "Purchase Amount (USD)" in df:
+                amount = pd.to_numeric(df["Purchase Amount (USD)"], errors="coerce").dropna()
+                fig, ax = plt.subplots(figsize=(6, 3.2))
+                ax.hist(amount, bins=25, color="#1E3A8A", edgecolor="white")
+                ax.set_xlabel("Purchase Amount (USD)")
+                ax.set_ylabel("Frekuensi")
+                ax.spines["top"].set_visible(False)
+                ax.spines["right"].set_visible(False)
+                st.pyplot(fig)
+                plt.close(fig)
+
+    with tab_stat:
+        st.subheader("Ringkasan Statistik Atribut")
+        st.dataframe(df.describe(include="all").T, use_container_width=True)
+
+    with tab_qual:
+        st.subheader("Pemeriksaan Nilai Kosong (Missing Values)")
+        missing_df = pd.DataFrame({
+            "Atribut": df.columns,
+            "Tipe Data": df.dtypes.astype(str).values,
+            "Nilai Kosong": df.isna().sum().values,
+            "Persentase Kosong (%)": (df.isna().sum().values / len(df) * 100).round(2),
+        })
+        st.dataframe(missing_df, use_container_width=True, hide_index=True)
 
 
 # ---------------------------------------------------------------------
-# Modeling Skenario 1
+# 3. Modeling Skenario 1
 # ---------------------------------------------------------------------
-elif page == "Modeling Skenario 1":
-    st.header("Modeling — Skenario 1: FP-Growth")
-    st.write(
-        "Pemodelan menggunakan matriks biner multidimensi hasil Data Preparation. "
-        "Setiap baris merepresentasikan satu kejadian pembelian."
-    )
+elif page == "Modeling — Skenario 1":
+    st.title("Modeling Skenario 1 — FP-Growth Multidimensi")
+    st.markdown("Ekstraksi aturan asosiasi untuk mengidentifikasi pola **Produk + Pengeluaran $\\rightarrow$ Metode Pembayaran**.")
 
-    uploaded = st.file_uploader(
-        "Unggah hasil preprocessing Skenario 1 jika belum tersedia di folder data",
-        type="csv",
-        key="upload_s1",
-    )
+    with st.expander("Opsi Unggah Dataset Manual (Opsional)", expanded=False):
+        uploaded = st.file_uploader(
+            "Unggah file CSV hasil preprocessing Skenario 1 jika ingin mengganti file bawaan",
+            type="csv",
+            key="upload_s1",
+        )
+
     data = load_preprocessed(PREP_S1, uploaded)
     if data is None:
         show_missing_file(PREP_S1)
         st.stop()
 
-    st.caption(f"Input modeling: {PREP_S1.name if uploaded is None else uploaded.name}")
-    st.metric("Jumlah transaksi", f"{len(data):,}")
-    st.metric("Jumlah kolom item", f"{len(data.columns):,}")
-    st.dataframe(data.head(10), use_container_width=True)
+    with st.container(border=True):
+        st.subheader("Konfigurasi Parameter Pemodelan")
+        p_col1, p_col2, p_col3, p_col4 = st.columns([1, 1, 1, 1])
+        with p_col1:
+            support = st.number_input(
+                "Minimum Support", min_value=0.0001, max_value=1.0,
+                value=0.0036, step=0.0005, format="%.4f",
+                help="0.0036 setara minimal 10 transaksi dari 2.750 data."
+            )
+        with p_col2:
+            confidence = st.number_input(
+                "Minimum Confidence", min_value=0.0, max_value=1.0,
+                value=0.55, step=0.05, format="%.2f"
+            )
+        with p_col3:
+            min_lift = st.number_input(
+                "Minimum Lift Ratio", min_value=0.0, max_value=20.0,
+                value=1.10, step=0.05, format="%.2f"
+            )
+        with p_col4:
+            st.markdown("<br>", unsafe_allow_html=True)
+            run_s1 = st.button("Jalankan Analisis", type="primary", use_container_width=True, key="run_s1")
 
-    with st.expander("Parameter pemodelan", expanded=True):
-        support = st.number_input("Minimum support", min_value=0.0001, max_value=1.0,
-                                  value=0.0036, step=0.0001, format="%.4f")
-        confidence = st.number_input("Minimum confidence", min_value=0.0, max_value=1.0,
-                                     value=0.55, step=0.01)
-        min_lift = st.number_input("Minimum lift", min_value=0.0, max_value=20.0,
-                                   value=1.10, step=0.05)
+    if run_s1 or "s1_results" in st.session_state:
+        if run_s1:
+            with st.spinner("Membangun FP-Tree dan mengekstrak aturan asosiasi..."):
+                matrix = data.astype(bool)
+                start = perf_counter()
+                freq = fpgrowth(matrix, min_support=support, use_colnames=True)
+                mining_time = perf_counter() - start
 
-    if st.button("Jalankan FP-Growth", type="primary", key="run_s1"):
-        with st.spinner("Menjalankan FP-Growth..."):
-            matrix = data.astype(bool)
-            start = perf_counter()
-            freq = fpgrowth(matrix, min_support=support, use_colnames=True)
-            mining_time = perf_counter() - start
+                if freq.empty:
+                    st.warning("Tidak ditemukan frequent itemsets dengan nilai minimum support tersebut.")
+                    st.stop()
 
-            if freq.empty:
-                st.warning("Tidak ditemukan frequent itemsets dengan minimum support tersebut.")
-                st.stop()
+                rules = association_rules(freq, metric="confidence", min_threshold=confidence)
+                rules_filtered = rules[
+                    rules["antecedents"].apply(lambda x: any(str(item).startswith("Product=") for item in x))
+                    & rules["consequents"].apply(lambda x: any(str(item).startswith("Payment=") for item in x))
+                    & (rules["lift"] > min_lift)
+                ]
+                st.session_state["s1_results"] = (freq, rules_filtered, mining_time)
 
-            rules = association_rules(freq, metric="confidence", min_threshold=confidence)
-            rules = rules[
-                rules["antecedents"].apply(
-                    lambda x: any(str(item).startswith("Product=") for item in x)
-                )
-                & rules["consequents"].apply(
-                    lambda x: any(str(item).startswith("Payment=") for item in x)
-                )
-                & (rules["lift"] > min_lift)
-            ]
-
-        st.success("Pemodelan selesai.")
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Frequent itemsets", f"{len(freq):,}")
-        m2.metric("Association rules terpilih", f"{len(rules):,}")
-        m3.metric("Waktu mining itemsets", f"{mining_time:.6f} detik")
-        st.caption("Waktu di atas mengukur pencarian frequent itemsets, bukan pembentukan association rules.")
-
+        freq, rules, mining_time = st.session_state["s1_results"]
         itemsets_view = format_itemsets(freq)
         rules_view = format_rules(rules)
-        st.subheader("Frequent Itemsets")
-        st.dataframe(itemsets_view, use_container_width=True)
-        display_download(itemsets_view, "Skenario_1_Frequent_Itemsets.csv", "Unduh frequent itemsets")
 
-        st.subheader("Association Rules")
-        if rules_view.empty:
-            st.info("Tidak ada aturan yang memenuhi seluruh kriteria penyaringan.")
-        else:
-            st.dataframe(rules_view, use_container_width=True)
-            display_download(rules_view, "Skenario_1_Association_Rules.csv", "Unduh association rules")
+        st.divider()
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Transaksi Dianalisis", f"{len(data):,}")
+        m2.metric("Frequent Itemsets", f"{len(freq):,}")
+        m3.metric("Aturan Terpilih", f"{len(rules):,}")
+        m4.metric("Waktu Komputasi", f"{mining_time:.4f} dtk")
+
+        tab_rules, tab_items, tab_preview = st.tabs([
+            f"Aturan Asosiasi ({len(rules_view)})",
+            f"Frequent Itemsets ({len(itemsets_view)})",
+            "Pratinjau Matriks Data",
+        ])
+
+        with tab_rules:
+            if rules_view.empty:
+                st.info("Tidak ada aturan yang memenuhi kriteria filter saat ini. Coba turunkan nilai minimum support atau confidence.")
+            else:
+                st.subheader("3 Pola Asosiasi Terkuat")
+                top_cols = st.columns(min(3, len(rules_view)))
+                for idx, col in enumerate(top_cols):
+                    row = rules_view.iloc[idx]
+                    with col:
+                        st.markdown(
+                            f"""
+                            <div class="insight-card">
+                                <strong>Peringkat #{idx + 1}</strong><br>
+                                <span>{row['Jika (Antecedent)']}</span><br>
+                                <strong>&rarr; {row['Maka (Consequent)']}</strong><br><br>
+                                <small>Confidence: <b>{row['Confidence (%)']:.2f}%</b> | Lift: <b>{row['Lift Ratio']:.2f}x</b></small>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+
+                st.subheader("Daftar Lengkap Aturan Terpilih")
+                render_rules_table(rules_view)
+                display_download(rules_view, "Skenario_1_Association_Rules.csv", "Unduh Tabel Rules (CSV)")
+
+        with tab_items:
+            render_itemsets_table(itemsets_view)
+            display_download(itemsets_view, "Skenario_1_Frequent_Itemsets.csv", "Unduh Frequent Itemsets (CSV)")
+
+        with tab_preview:
+            st.caption(f"Menampilkan 10 baris pertama dari matriks biner berukuran {len(data):,} x {len(data.columns):,}.")
+            st.dataframe(data.head(10), use_container_width=True)
 
 
 # ---------------------------------------------------------------------
-# EDA Skenario 2
+# 4. EDA Skenario 2
 # ---------------------------------------------------------------------
-elif page == "EDA Skenario 2":
-    st.header("Exploratory Data Analysis — Skenario 2")
+elif page == "EDA — Skenario 2":
+    st.title("Exploratory Data Analysis — Skenario 2")
     df, source_name = load_raw(RAW_S2, fallback=RAW_S1)
     if df is None:
         st.error("Dataset mentah untuk EDA Skenario 2 tidak ditemukan.")
         st.stop()
 
-    st.caption(
-        f"Sumber data: {source_name}. Kedua nama file mentah merupakan salinan dari sumber yang sama."
-    )
-    st.write(
-        "Eksplorasi difokuskan pada identitas pelanggan dan produk yang dibeli "
-        "sebagai dasar pembentukan transaksi berbasis pelanggan."
-    )
+    st.caption(f"Sumber dataset: `{source_name}` (Fokus agregasi berbasis pelanggan)")
 
     a, b, c = st.columns(3)
-    a.metric("Jumlah baris", f"{len(df):,}")
-    a.metric("Pelanggan unik", f"{df['Customer Reference ID'].nunique():,}" if "Customer Reference ID" in df else "—")
-    c.metric("Produk unik", f"{df['Item Purchased'].nunique():,}" if "Item Purchased" in df else "—")
+    a.metric("Total Catatan Pembelian", f"{len(df):,}")
+    b.metric("Pelanggan Unik", f"{df['Customer Reference ID'].nunique():,}" if "Customer Reference ID" in df else "—")
+    c.metric("Jenis Produk Unik", f"{df['Item Purchased'].nunique():,}" if "Item Purchased" in df else "—")
 
-    st.subheader("Distribusi produk")
-    if "Item Purchased" in df:
-        st.bar_chart(df["Item Purchased"].value_counts().head(20))
+    tab_cust, tab_prod = st.tabs(["Frekuensi Belanja Pelanggan", "Distribusi Produk"])
 
-    st.subheader("Jumlah catatan pembelian per pelanggan")
-    if {"Customer Reference ID", "Item Purchased"}.issubset(df.columns):
-        per_customer = df.groupby("Customer Reference ID")["Item Purchased"].count().sort_values(ascending=False)
-        st.bar_chart(per_customer.head(20))
+    with tab_cust:
+        st.subheader("20 Pelanggan dengan Frekuensi Transaksi Tertinggi")
+        if {"Customer Reference ID", "Item Purchased"}.issubset(df.columns):
+            per_customer = df.groupby("Customer Reference ID")["Item Purchased"].count().sort_values(ascending=False)
+            st.bar_chart(per_customer.head(20), color="#1E3A8A")
 
-    st.subheader("Ringkasan atribut")
-    selected = [c for c in ["Customer Reference ID", "Item Purchased"] if c in df.columns]
-    st.dataframe(df[selected].describe(include="all").T, use_container_width=True)
+    with tab_prod:
+        st.subheader("20 Produk Terpopuler")
+        if "Item Purchased" in df:
+            st.bar_chart(df["Item Purchased"].value_counts().head(20), color="#3B82F6")
 
 
 # ---------------------------------------------------------------------
-# Modeling Skenario 2
+# 5. Modeling Skenario 2
 # ---------------------------------------------------------------------
-elif page == "Modeling Skenario 2":
-    st.header("Modeling — Skenario 2: Apriori dan FP-Growth")
-    st.write(
-        "Kedua algoritma dijalankan pada matriks biner hasil Data Preparation "
-        "yang sama. Setiap baris merepresentasikan satu pelanggan dan kolom "
-        "merepresentasikan produk."
-    )
+elif page == "Modeling — Skenario 2":
+    st.title("Modeling Skenario 2 — Perbandingan Apriori & FP-Growth")
+    st.markdown("Evaluasi kesamaan hasil dan efisiensi waktu komputasi pada matriks transaksi berbasis pelanggan.")
 
-    uploaded = st.file_uploader(
-        "Unggah hasil preprocessing Skenario 2 jika belum tersedia di folder data",
-        type="csv",
-        key="upload_s2",
-    )
+    with st.expander("Opsi Unggah Dataset Manual (Opsional)", expanded=False):
+        uploaded = st.file_uploader(
+            "Unggah file CSV hasil preprocessing Skenario 2 jika ingin mengganti file bawaan",
+            type="csv",
+            key="upload_s2",
+        )
+
     data = load_preprocessed(PREP_S2, uploaded)
     if data is None:
         show_missing_file(PREP_S2)
         st.stop()
 
-    st.caption(f"Input modeling: {PREP_S2.name if uploaded is None else uploaded.name}")
-    a, b = st.columns(2)
-    a.metric("Transaksi pelanggan", f"{len(data):,}")
-    b.metric("Kolom produk", f"{len(data.columns):,}")
-    st.dataframe(data.head(10), use_container_width=True)
+    with st.container(border=True):
+        st.subheader("Konfigurasi Parameter Pembanding")
+        c1, c2, c3 = st.columns([1, 1, 1])
+        with c1:
+            support = st.number_input(
+                "Minimum Support", min_value=0.001, max_value=1.0,
+                value=0.10, step=0.01, format="%.2f", key="s2_support"
+            )
+        with c2:
+            confidence = st.number_input(
+                "Minimum Confidence", min_value=0.0, max_value=1.0,
+                value=0.60, step=0.05, format="%.2f", key="s2_confidence"
+            )
+        with c3:
+            st.markdown("<br>", unsafe_allow_html=True)
+            run_s2 = st.button("Bandingkan Algoritma", type="primary", use_container_width=True, key="run_s2")
 
-    with st.expander("Parameter pemodelan", expanded=True):
-        support = st.number_input("Minimum support", min_value=0.001, max_value=1.0,
-                                  value=0.10, step=0.01, format="%.2f", key="s2_support")
-        confidence = st.number_input("Minimum confidence", min_value=0.0, max_value=1.0,
-                                     value=0.60, step=0.01, key="s2_confidence")
+    if run_s2 or "s2_results" in st.session_state:
+        if run_s2:
+            matrix = data.astype(bool)
+            with st.spinner("Menjalankan Apriori dan FP-Growth..."):
+                start_a = perf_counter()
+                freq_a = apriori(matrix, min_support=support, use_colnames=True)
+                time_a = perf_counter() - start_a
 
-    if st.button("Jalankan Apriori dan FP-Growth", type="primary", key="run_s2"):
-        matrix = data.astype(bool)
-        with st.spinner("Menjalankan kedua algoritma..."):
-            start_a = perf_counter()
-            freq_a = apriori(matrix, min_support=support, use_colnames=True)
-            time_a = perf_counter() - start_a
+                start_f = perf_counter()
+                freq_f = fpgrowth(matrix, min_support=support, use_colnames=True)
+                time_f = perf_counter() - start_f
 
-            start_f = perf_counter()
-            freq_f = fpgrowth(matrix, min_support=support, use_colnames=True)
-            time_f = perf_counter() - start_f
+                rules_a = association_rules(freq_a, metric="confidence", min_threshold=confidence) if not freq_a.empty else pd.DataFrame()
+                rules_f = association_rules(freq_f, metric="confidence", min_threshold=confidence) if not freq_f.empty else pd.DataFrame()
+                st.session_state["s2_results"] = (freq_a, time_a, rules_a, freq_f, time_f, rules_f)
 
-            rules_a = association_rules(freq_a, metric="confidence", min_threshold=confidence) if not freq_a.empty else pd.DataFrame()
-            rules_f = association_rules(freq_f, metric="confidence", min_threshold=confidence) if not freq_f.empty else pd.DataFrame()
+        freq_a, time_a, rules_a, freq_f, time_f, rules_f = st.session_state["s2_results"]
 
-        st.success("Kedua algoritma selesai dijalankan.")
-        comparison = pd.DataFrame({
-            "Metrik": ["Jumlah frequent itemsets", "Jumlah association rules", "Waktu mining frequent itemsets (detik)"],
-            "Apriori": [len(freq_a), len(rules_a), time_a],
-            "FP-Growth": [len(freq_f), len(rules_f), time_f],
-        })
-        st.subheader("Perbandingan hasil")
-        st.dataframe(comparison, use_container_width=True)
-
+        st.divider()
         set_a = {frozenset(x) for x in freq_a["itemsets"]} if not freq_a.empty else set()
         set_f = {frozenset(x) for x in freq_f["itemsets"]} if not freq_f.empty else set()
-        only_a, only_f = set_a - set_f, set_f - set_a
         common = set_a & set_f
-        st.subheader("Kesesuaian frequent itemsets")
-        x, y, z = st.columns(3)
-        x.metric("Itemsets identik/keduanya", f"{len(common):,}")
-        y.metric("Khusus Apriori", f"{len(only_a):,}")
-        z.metric("Khusus FP-Growth", f"{len(only_f):,}")
 
-        st.caption(
-            "Waktu eksekusi mengukur pencarian frequent itemsets masing-masing algoritma; "
-            "waktu pembentukan association rules tidak termasuk."
-        )
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Waktu Apriori", f"{time_a:.4f} dtk")
+        m2.metric("Waktu FP-Growth", f"{time_f:.4f} dtk")
+        m3.metric("Itemsets Identik", f"{len(common):,}")
+        m4.metric("Rules Terbentuk", f"{len(rules_f):,}")
 
-        tab_a, tab_f = st.tabs(["Apriori", "FP-Growth"])
+        comparison = pd.DataFrame({
+            "Metrik Evaluasi": [
+                "Jumlah Frequent Itemsets",
+                "Jumlah Association Rules",
+                "Waktu Eksekusi Mining (detik)",
+            ],
+            "Algoritma Apriori": [f"{len(freq_a):,}", f"{len(rules_a):,}", f"{time_a:.6f}"],
+            "Algoritma FP-Growth": [f"{len(freq_f):,}", f"{len(rules_f):,}", f"{time_f:.6f}"],
+        })
+        st.subheader("Tabel Perbandingan Performa")
+        st.dataframe(comparison, use_container_width=True, hide_index=True)
+
+        tab_a, tab_f = st.tabs(["Detail Hasil Apriori", "Detail Hasil FP-Growth"])
         with tab_a:
-            st.markdown("**Frequent Itemsets — Apriori**")
-            view_a = format_itemsets(freq_a)
-            st.dataframe(view_a, use_container_width=True)
-            display_download(view_a, "Skenario_2_Apriori_Frequent_Itemsets.csv", "Unduh itemsets Apriori")
-            st.markdown("**Association Rules — Apriori**")
+            st.markdown("#### Association Rules — Apriori")
             rules_a_view = format_rules(rules_a)
-            st.dataframe(rules_a_view, use_container_width=True)
-            display_download(rules_a_view, "Skenario_2_Apriori_Association_Rules.csv", "Unduh rules Apriori")
+            render_rules_table(rules_a_view)
+            display_download(rules_a_view, "Skenario_2_Apriori_Rules.csv", "Unduh Rules Apriori")
+
+            st.markdown("#### Frequent Itemsets — Apriori")
+            view_a = format_itemsets(freq_a)
+            render_itemsets_table(view_a)
 
         with tab_f:
-            st.markdown("**Frequent Itemsets — FP-Growth**")
-            view_f = format_itemsets(freq_f)
-            st.dataframe(view_f, use_container_width=True)
-            display_download(view_f, "Skenario_2_FPGrowth_Frequent_Itemsets.csv", "Unduh itemsets FP-Growth")
-            st.markdown("**Association Rules — FP-Growth**")
+            st.markdown("#### Association Rules — FP-Growth")
             rules_f_view = format_rules(rules_f)
-            st.dataframe(rules_f_view, use_container_width=True)
-            display_download(rules_f_view, "Skenario_2_FPGrowth_Association_Rules.csv", "Unduh rules FP-Growth")
+            render_rules_table(rules_f_view)
+            display_download(rules_f_view, "Skenario_2_FPGrowth_Rules.csv", "Unduh Rules FP-Growth")
+
+            st.markdown("#### Frequent Itemsets — FP-Growth")
+            view_f = format_itemsets(freq_f)
+            render_itemsets_table(view_f)
