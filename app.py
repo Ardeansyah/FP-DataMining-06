@@ -1,17 +1,4 @@
 from pathlib import Path
-import shutil, zipfile, textwrap, os
-
-base = Path("/mnt/data/FP-Data-Mining-Kelompok-6")
-data_dir = base / "data"
-data_dir.mkdir(parents=True, exist_ok=True)
-
-# Copy the available raw dataset as Scenario 1 input.
-shutil.copy2("/mnt/data/Fashion_Retail_Sales.csv", data_dir / "Fashion_Retail_Sales.csv")
-# User clarified both raw files are the same source; create the Scenario 2 named copy.
-shutil.copy2("/mnt/data/Fashion_Retail_Sales.csv", data_dir / "Fashion_Retail_Sales2.csv")
-
-app_code = r'''
-from pathlib import Path
 from time import perf_counter
 
 import pandas as pd
@@ -271,8 +258,6 @@ elif page == "Modeling Skenario 1":
                 st.stop()
 
             rules = association_rules(freq, metric="confidence", min_threshold=confidence)
-            # Sesuai penyaringan penelitian: antecedent mengandung Product,
-            # consequent mengandung Payment, dan lift melewati batas.
             rules = rules[
                 rules["antecedents"].apply(
                     lambda x: any(str(item).startswith("Product=") for item in x)
@@ -432,52 +417,3 @@ elif page == "Modeling Skenario 2":
             rules_f_view = format_rules(rules_f)
             st.dataframe(rules_f_view, use_container_width=True)
             display_download(rules_f_view, "Skenario_2_FPGrowth_Association_Rules.csv", "Unduh rules FP-Growth")
-'''
-
-(base / "app.py").write_text(textwrap.dedent(app_code).strip() + "\n", encoding="utf-8")
-
-requirements = """streamlit>=1.32
-pandas>=2.0
-matplotlib>=3.7
-mlxtend>=0.23
-"""
-(base / "requirements.txt").write_text(requirements, encoding="utf-8")
-
-readme = """# FP Data Mining — Fashion Retail
-
-## Struktur
-- `app.py`: aplikasi Streamlit.
-- `requirements.txt`: dependensi.
-- `data/Fashion_Retail_Sales.csv`: data mentah untuk EDA Skenario 1.
-- `data/Fashion_Retail_Sales2.csv`: salinan sumber data mentah untuk EDA Skenario 2.
-- `data/Fashion_Retail_Scenario_1_Preprocessed.csv`: output Data Preparation Skenario 1.
-- `data/Fashion_Retail_Scenario_2_Preprocessed.csv`: output Data Preparation Skenario 2.
-
-## Penting: file hasil preprocessing
-Aplikasi **tidak menjalankan preprocessing ulang**. Letakkan dua file hasil preprocessing dari proses penelitian ke dalam folder `data/` dengan nama yang tepat seperti di atas. Jika file belum tersedia, halaman modeling menyediakan fitur unggah CSV.
-
-File hasil preprocessing tidak disertakan dalam paket ini karena belum tersedia pada berkas yang diberikan di percakapan ini. Jangan menggantinya dengan data mentah atau membuat ulang file tersebut dari aplikasi.
-
-## Menjalankan secara lokal
-```bash
-python -m pip install -r requirements.txt
-streamlit run app.py
-```
-
-## Catatan
-Skenario 1 menjalankan FP-Growth pada matriks biner multidimensi. Skenario 2 menjalankan Apriori dan FP-Growth pada matriks biner transaksi berbasis pelanggan.
-"""
-(base / "README.md").write_text(readme, encoding="utf-8")
-
-zip_path = Path("/mnt/data/FP_Data_Mining_Streamlit_App_Revised.zip")
-with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-    for p in base.rglob("*"):
-        if p.is_file():
-            z.write(p, p.relative_to(base.parent))
-
-print("Created:", base / "app.py")
-print("ZIP:", zip_path)
-print("Included files:")
-for p in sorted(base.rglob("*")):
-    if p.is_file():
-        print("-", p.relative_to(base))
